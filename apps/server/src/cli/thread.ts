@@ -1029,6 +1029,12 @@ const waitFlag = Flag.Boolean("wait").pipe(
   ),
   Flag.withDefault(false),
 );
+const freshContextFlag = Flag.Boolean("fresh-context").pipe(
+  Flag.withDescription(
+    "Start a new provider session without the thread's earlier context, like /clear. The message is never an answer to a pending question.",
+  ),
+  Flag.withDefault(false),
+);
 const outputSchemaFlag = Flag.String("output-schema").pipe(
   Flag.withDescription(
     "File holding a JSON Schema. The agent must return data matching it; --wait --json prints it as `output`.",
@@ -1292,11 +1298,12 @@ const threadSendCommand = Command.make("send", {
   thread: threadArgument,
   message: messageArgument,
   outputSchema: outputSchemaFlag,
+  freshContext: freshContextFlag,
   wait: waitFlag,
   json: jsonFlag,
 }).pipe(
   Command.withDescription(
-    "Send a message to a thread. A busy thread gets it as its next turn; nothing is interrupted. A thread waiting on a question gets it as the answer.",
+    "Send a message to a thread. A busy thread gets it as its next turn; nothing is interrupted. A thread waiting on a question gets it as the answer, unless --fresh-context is set.",
   ),
   Command.withHandler((flags) =>
     Effect.gen(function* () {
@@ -1308,7 +1315,10 @@ const threadSendCommand = Command.make("send", {
         Effect.fn("cli.thread.send")(function* (tools) {
           // Work already running when this is sent is not this message's to wait for.
           const followWakes = flags.wait ? yield* threadIsIdle(tools, threadId) : false;
-          const requestId = yield* answerPendingQuestion(tools, threadId, message);
+          // A fresh-context message starts a new session, so it never answers a question.
+          const requestId = flags.freshContext
+            ? null
+            : yield* answerPendingQuestion(tools, threadId, message);
           if (requestId !== null) {
             if (flags.wait) {
               const { thread } = yield* tools.call(
@@ -1327,7 +1337,13 @@ const threadSendCommand = Command.make("send", {
           }
           const sent = yield* tools.call(
             "t3_thread_send",
-            { threadId, message, mode: "queue", ...output },
+            {
+              threadId,
+              message,
+              mode: "queue",
+              ...(flags.freshContext ? { freshContext: true } : {}),
+              ...output,
+            },
             OrchestratorMcpThreadSendResult,
           );
           if (flags.wait) {
